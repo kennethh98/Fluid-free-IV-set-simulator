@@ -1,5 +1,8 @@
+import csv
+import os
 import time
 import tkinter as tk
+from datetime import datetime
 
 from serial_client import SerialClient
 
@@ -24,13 +27,22 @@ class IVFlowMonitorApp:
         # Build GUI
         self.root = tk.Tk()
         self.root.title("IV Flow Monitor")
-        self.root.geometry("560x500")
+        self.root.geometry("560x580")
 
         self.valve_pos_var = tk.StringVar(value="--.---")
         self.flow_min_var = tk.StringVar(value="--.- mL/min")
         self.flow_hour_var = tk.StringVar(value="--.- mL/h")
         self.cumulative_var = tk.StringVar(value="0.0 mL")
         self.status_var = tk.StringVar(value="Starting...")
+        self.filename_var = tk.StringVar(value="recording")
+
+        self.latest_raw_sensor = 0.0
+        self.latest_mode = "POT"
+        self.recording = False
+        self.record_file = None
+        self.record_writer = None
+        self.record_start_time = None
+        self.record_filepath = None
 
         self._build_gui()
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
@@ -104,6 +116,65 @@ class IVFlowMonitorApp:
             command=self.toggle_cumulative_pause,
         )
         self.pause_button.pack(side="left", padx=10)
+
+        recording_frame = tk.Frame(self.root)
+        recording_frame.pack(pady=8)
+
+        tk.Label(recording_frame, text="Filename:", font=("Arial", 12)).pack(side="left", padx=(0, 4))
+
+        tk.Entry(recording_frame, textvariable=self.filename_var, font=("Arial", 12), width=16).pack(side="left", padx=(0, 10))
+
+        self.record_button = tk.Button(
+            recording_frame,
+            text="Start Recording",
+            font=("Arial", 12),
+            command=self.toggle_recording,
+        )
+        self.record_button.pack(side="left", padx=10)
+
+    def _get_safe_filename(self, base: str) -> str:
+        os.makedirs("data", exist_ok=True)
+        path = os.path.join("data", f"{base}.csv")
+        if not os.path.exists(path):
+            return path
+        i = 1
+        while True:
+            path = os.path.join("data", f"{base}_{i}.csv")
+            if not os.path.exists(path):
+                return path
+            i += 1
+
+    def toggle_recording(self):
+        if self.recording:
+            self.stop_recording()
+        else:
+            self.start_recording()
+
+    def start_recording(self):
+        base = self.filename_var.get().strip() or "recording"
+        path = self._get_safe_filename(base)
+        self.record_filepath = path
+        self.record_file = open(path, "w", newline="", encoding="utf-8")
+        self.record_file.write(f"# Created: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
+        self.record_writer = csv.writer(self.record_file)
+        self.record_writer.writerow(
+            ["elapsed_s", "valve_pos", "ml_min_raw", "ml_min_display", "cumulative_ml", "raw_sensor", "mode"]
+        )
+        self.record_file.flush()
+        self.record_start_time = time.time()
+        self.recording = True
+        self.record_button.config(text="Stop Recording")
+        self.status_var.set(f"Recording to {os.path.basename(path)}")
+
+    def stop_recording(self):
+        self.recording = False
+        if self.record_file:
+            self.record_file.close()
+            self.record_file = None
+            self.record_writer = None
+            self.record_button.config(text="Start Recording")
+            self.status_var.set(f"Saved: {os.path.basename(self.record_filepath)}")
+        self.record_start_time = None
 
     def connect_serial(self):
         """Connect to the firmware automatically by scanning available serial ports."""
@@ -188,14 +259,19 @@ class IVFlowMonitorApp:
             return
 
         parts = line.split(",")
-        if len(parts) != 2:
+        if len(parts) != 4:
             return
 
         try:
             valve_pos = float(parts[0].strip())
             ml_min = float(parts[1].strip())
+            raw_sensor = float(parts[2].strip())
+            mode = parts[3].strip()
         except ValueError:
             return
+
+        self.latest_raw_sensor = raw_sensor
+        self.latest_mode = mode
 
         self.valve_pos_var.set(f"{valve_pos:.3f}")
 
@@ -208,6 +284,19 @@ class IVFlowMonitorApp:
         self.flow_min_var.set(f"{self.display_flow_ml_min:.1f} mL/min")
         self.flow_hour_var.set(f"{self.display_flow_ml_min * 60.0:.1f} mL/h")
         self.status_var.set("Live data OK")
+
+        if self.recording and self.record_writer:
+            elapsed = time.time() - self.record_start_time
+            self.record_writer.writerow([
+                f"{elapsed:.3f}",
+                f"{valve_pos:.3f}",
+                f"{ml_min:.2f}",
+                f"{self.display_flow_ml_min:.2f}",
+                f"{self.cumulative_ml:.2f}",
+                f"{raw_sensor:.2f}",
+                mode,
+            ])
+            self.record_file.flush()
 
     def update_gui(self):
         """Poll serial data, update displayed values, and integrate cumulative volume."""
@@ -240,6 +329,8 @@ class IVFlowMonitorApp:
 
     def on_close(self):
         """Clean up resources before closing the application."""
+        if self.recording:
+            self.stop_recording()
         self.disconnect_serial()
         self.root.destroy()
 

@@ -79,7 +79,7 @@ void setup() {
   lastLoopUs = micros();
 
   Serial.println("Sensors ready");
-  Serial.println("valve_pos,ml_min");
+  Serial.println("valve_pos,ml_min,raw_sensor,mode");
 }
 
 void loop() {
@@ -142,6 +142,10 @@ void loop() {
 
     Serial.print(filteredValvePosition, 3);
     Serial.print(",");
-    Serial.println(smoothedMlPerMin, 2);
+    Serial.print(smoothedMlPerMin, 2);
+    Serial.print(",");
+    Serial.print(rawSensorValue, 2);
+    Serial.print(",");
+    Serial.println(currentInputMode == SENSOR_INPUT_TOF ? "TOF" : "POT");
   }
 }
